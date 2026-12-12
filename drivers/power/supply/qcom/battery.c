@@ -278,9 +278,11 @@ static bool is_need_set_drp_to_sink(void)
 
 	rc = the_chip->chg_param->iio_read(the_chip->dev,
 			PSY_IIO_TYPEC_CC_ORIENTATION, &cc_orientation);
-	pr_err("typec_cc_orientation, cc_orientation=%d, rc=%d\n",
-		cc_orientation, rc);
-	pr_err("%s screen_on is settled to %d, audio_on: %d, plugin_val: %d\n",
+	if (rc < 0)
+		pr_err("Failed to read Type-C CC orientation: %d\n", rc);
+	else
+		pr_debug("Type-C CC orientation: %d\n", cc_orientation);
+	pr_debug("%s screen_on is settled to %d, audio_on: %d, plugin_val: %d\n",
 		__func__, g_blank_status, g_audio_cctog, plugin_val);
 
 	if (!cc_orientation && !g_blank_status && !g_audio_cctog) {
@@ -297,7 +299,7 @@ static void set_drp_status(bool enable)
 	int typec_role = enable ? BAT_POWER_SUPPLY_TYPEC_PR_DUAL :
 				BAT_POWER_SUPPLY_TYPEC_PR_SINK;
 
-	pr_err("%s enable: %d, typec_role: %d\n", __func__, enable,
+	pr_debug("%s enable: %d, typec_role: %d\n", __func__, enable,
 		typec_role);
 	cid_set_prop_typec_power_role(typec_role);
 }
@@ -312,7 +314,7 @@ void set_blank_status(int val)
 		pr_info("%s set drp status to try_sink\n", __func__);
 		set_drp_status(true);
 	}
-	pr_err("set blank_status=%d g_audio_cctog= %d\n",
+	pr_debug("set blank_status=%d g_audio_cctog= %d\n",
 		g_blank_status, g_audio_cctog);
 }
 EXPORT_SYMBOL(set_blank_status);
@@ -2325,8 +2327,8 @@ static int pl_fv_vote_callback(struct votable *votable, void *data,
 
 	/* Xiaomi: lower float voltage for battery ageing / smart battery */
 	val = fv_uv - (fv_ageing + chip->smart_batt) * 1000;
-	pr_err("%s, fv_uv = %d, smart_batt = %d, fv_ageing = %d, val = %d\n",
-		__func__, fv_uv, chip->smart_batt, fv_ageing, val);
+	pr_debug("fv_uv = %d, smart_batt = %d, fv_ageing = %d, val = %d\n",
+		 fv_uv, chip->smart_batt, fv_ageing, val);
 
 	rc = chip->chg_param->iio_write(chip->dev, PSY_IIO_VOLTAGE_MAX, val);
 	if (rc < 0) {

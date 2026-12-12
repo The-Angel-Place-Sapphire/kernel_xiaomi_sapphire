@@ -570,7 +570,7 @@ static int qcom_cpufreq_hw_lmh_init(struct cpufreq_policy *policy, int index,
 	 * Look for LMh interrupt. If no interrupt line is specified /
 	 * if there is an error, allow cpufreq to be enabled as usual.
 	 */
-	data->throttle_irq = platform_get_irq(pdev, index);
+	data->throttle_irq = platform_get_irq_optional(pdev, index);
 	if (data->throttle_irq <= 0)
 		return data->throttle_irq == -EPROBE_DEFER ? -EPROBE_DEFER : 0;
 

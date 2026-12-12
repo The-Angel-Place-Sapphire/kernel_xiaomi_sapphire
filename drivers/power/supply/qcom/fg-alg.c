@@ -623,7 +623,7 @@ void cap_learning_update(struct cap_learning *cl, int batt_temp,
 		goto out;
 	}
 
-	pr_err("%s Charge_status: %d active: %d batt_soc: %d\n",
+	pr_debug("%s Charge_status: %d active: %d batt_soc: %d\n",
 		__func__, charge_status, cl->active, batt_soc_cp);
 
 	if (cl->active && cl->dt.cl_wt_enable)

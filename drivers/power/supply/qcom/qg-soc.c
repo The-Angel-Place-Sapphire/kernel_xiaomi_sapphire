@@ -572,7 +572,7 @@ static void update_msoc(struct qpnp_qg *chip)
 	if (rc < 0)
 		pr_err("Failed to update SDAM with MSOC rc=%d\n", rc);
 	else
-		pr_err("SDAM_SOC:%d has been writed\n", chip->sdam_data[SDAM_SOC]);
+		qg_dbg(chip, QG_DEBUG_SOC, "SDAM SOC updated to %d\n", sdam_soc);
 
 	if (!chip->dt.cl_disable && chip->cl->active) {
 		rc = qg_get_battery_temp(chip, &batt_temp);

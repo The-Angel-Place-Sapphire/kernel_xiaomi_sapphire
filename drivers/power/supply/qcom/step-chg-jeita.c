@@ -1050,8 +1050,8 @@ static int handle_jeita(struct step_chg_info *chip)
 	}
 	batt_soc = pval.intval;
 	if (batt_soc > FFC_MAX_SOC)
-		pr_err("soc:%d is more than 95, do not set fastcharge mode\n",
-			batt_soc);
+		pr_debug("SOC %d exceeds fast charge threshold %d\n",
+			 batt_soc, FFC_MAX_SOC);
 
 	if (!chip->batt_verify_psy)
 		chip->batt_verify_psy = power_supply_get_by_name("batt_verify");
@@ -1251,7 +1251,7 @@ static int handle_step_chg_cycle_count(struct step_chg_info *chip)
 		pr_err("cycle_count is not ready fail rc = %d\n", rc);
 		return rc;
 	}
-	pr_info("step: cycle_count is %d\n", pval.intval);
+	pr_debug("cycle_count: %d\n", pval.intval);
 
 	rc = step_chg_read_iio_prop(chip, MAIN, PSY_IIO_SM_FASTCHARGE_MODE,
 			&fastcharge_mode);

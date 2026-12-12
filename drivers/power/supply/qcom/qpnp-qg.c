@@ -3094,7 +3094,7 @@ static void qg_status_change_work(struct work_struct *work)
 				goto out;	/* stock: return, see above */
 			}
 
-			pr_err("%s 3 night_charging_working_flag = %d\n",
+			pr_debug("%s 3 night_charging_working_flag = %d\n",
 				__func__, night_charging_working_flag);
 			if (night_charging_working_flag) {
 				pr_err("%s 4 night_charging_working, set not_charging\n",

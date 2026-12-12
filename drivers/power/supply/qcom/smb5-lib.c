@@ -2281,7 +2281,7 @@ int smblib_get_prop_batt_status(struct smb_charger *chg,
 		g_touchscreen_usb_pulgin.event_callback();
 	tp_charge_status = usb_online;
 
-	smblib_err(chg, "usb_online=%d, dc_online=%d, stat=%d\n",
+	smblib_dbg(chg, PR_MISC, "usb_online=%d, dc_online=%d, stat=%d\n",
 		usb_online, dc_online, stat);
 
 	if (!usb_online && !dc_online) {
@@ -2743,7 +2743,9 @@ int smblib_set_recharge_mode(struct smb_charger *chg, int enable)
 			enable ? SOC_BASED_RECHG_BIT : VBAT_BASED_RECHG_BIT);
 	if (rc < 0)
 		smblib_err(chg, "Couldn't write to CHGR_CFG2_REG rc=%d\n", rc);
-	pr_err("VBAT_BASED_RECHG_BIT write %d\n", enable);
+	else
+		smblib_dbg(chg, PR_REGISTER, "SOC-based recharge mode set to %d\n",
+			   enable);
 
 	return rc;
 }
@@ -2758,7 +2760,7 @@ int smblib_get_recharge_mode(struct smb_charger *chg)
 		smblib_err(chg, "Couldn't read CHGR_CFG2_REG rc=%d\n", rc);
 		return rc;
 	}
-	pr_err("VBAT_BASED_RECHG_BIT read %d\n", stat & BIT(1));
+	smblib_dbg(chg, PR_REGISTER, "Recharge mode register: %#x\n", stat);
 
 	return (stat & BIT(1)) ? 1 : 0;
 }
@@ -3564,7 +3566,7 @@ int smblib_get_prop_dc_online(struct smb_charger *chg,
 	/* Xiaomi: no DC input when acting as a source, PD charging via CP */
 	if (chg->typec_mode < QTI_POWER_SUPPLY_TYPEC_SOURCE_DEFAULT) {
 		val->intval = 0;
-		smblib_err(chg, "sink detect\n");
+		smblib_dbg(chg, PR_MISC, "sink detect\n");
 	} else if (chg->pd_active) {
 		val->intval = 1;
 		smblib_dbg(chg, PR_MISC, "force dc online due to pd charge\n");
@@ -5246,12 +5248,10 @@ int smblib_set_prop_pd_active(struct smb_charger *chg,
 	if (!chg->pd) {
 		chg->pd = devm_usbpd_get_by_phandle(chg->dev,
 						"qcom,usbpd-phandle");
-		pr_err("1:chg->pd=%x\n", chg->pd);
-		if (IS_ERR_OR_NULL(chg->pd))
-			pr_err("Failed to get pd handle %ld\n",
-				PTR_ERR(chg->pd));
+		if (IS_ERR(chg->pd))
+			dev_dbg(chg->dev, "Optional USB PD handle unavailable: %pe\n",
+				chg->pd);
 	}
-	pr_err("2:chg->pd=%x\n", chg->pd);
 
 	update_sw_icl_max(chg, apsd->val);
 
@@ -8151,7 +8151,7 @@ static void smblib_icl_change_work(struct work_struct *work)
 
 	power_supply_changed(chg->batt_psy);
 
-	smblib_err(chg, "icl_settled=%d\n", settled_ua);
+	smblib_dbg(chg, PR_INTERRUPT, "icl_settled=%d\n", settled_ua);
 }
 
 static void smblib_pl_enable_work(struct work_struct *work)

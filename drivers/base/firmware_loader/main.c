@@ -525,12 +525,14 @@ static int firmware_param_path_get(char *buffer, const struct kernel_param *kp)
 
 	for (i = 0; i < CUSTOM_FW_PATH_COUNT; i++) {
 		if (strlen(fw_path_para[i]) != 0)
-			count += scnprintf(buffer + count, PATH_SIZE, "%s%s", fw_path_para[i], ",");
+			count += scnprintf(buffer + count, PAGE_SIZE - count, "%s%s",
+					   count ? "," : "", fw_path_para[i]);
 	}
 
-	buffer[count - 1] = '\0';
+	/* No custom paths is valid; do not underflow the sysfs buffer. */
+	buffer[count] = '\0';
 
-	return count - 1;
+	return count;
 }
 /*
  * Typical usage is that passing 'firmware_class.path=/vendor,/firwmare_mnt'
