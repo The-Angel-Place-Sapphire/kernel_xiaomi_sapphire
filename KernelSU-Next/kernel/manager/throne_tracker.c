@@ -5,7 +5,6 @@
 #include <linux/err.h>
 #include <linux/fs.h>
 #include <linux/list.h>
-#include <linux/mm.h>
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/types.h>
@@ -21,146 +20,35 @@
 #include <linux/atomic.h>    // cmpxchg
 
 #include "policy/allowlist.h"
+#include "policy/uid_policy.h"
 #include "manager/apk_sign.h"
 #include "klog.h" // IWYU pragma: keep
 #include "manager/manager_identity.h"
 #include "manager/throne_tracker.h"
-#include "uapi/supercall.h"
 
 static DEFINE_MUTEX(throne_tracker_mutex);
 
 uid_t ksu_manager_appid = KSU_INVALID_APPID;
-static u32 cached_manager_uapi_version = KERNEL_SU_UAPI_VERSION;
 
-u32 ksu_get_manager_uapi_version(void)
+void ksu_set_manager_appid(uid_t appid)
 {
-	return READ_ONCE(cached_manager_uapi_version);
+    bool changed;
+
+    mutex_lock(&ksu_uid_policy_mutex);
+    changed = ksu_manager_appid != appid;
+    if (changed) {
+        WRITE_ONCE(ksu_manager_appid, appid);
+        ksu_uid_policy_changed();
+    }
+    mutex_unlock(&ksu_uid_policy_mutex);
+
+    if (changed)
+        ksu_uid_policy_notify();
 }
 
 #define DATA_PATH_LEN 384 // 384 is enough for /data/app/<package>/base.apk
 
 static char cached_manager_apk_path[DATA_PATH_LEN];
-
-u32 ksu_detect_uapi_from_file(struct file *fp)
-{
-	const char *needle = " (uapi: ";
-	const size_t needle_len = 8;
-	const size_t chunk_size = 32768;
-	const size_t overlap = 16;
-	char *buf;
-	loff_t pos = 0;
-	loff_t fsize;
-	u32 detected = 0;
-
-	if (!fp || IS_ERR(fp) || !S_ISREG(file_inode(fp)->i_mode))
-		return 0;
-
-	fsize = i_size_read(file_inode(fp));
-	if (fsize <= (loff_t)needle_len || fsize > (64LL * 1024 * 1024))
-		return 0;
-
-	buf = kvmalloc(chunk_size + overlap + 1, GFP_KERNEL);
-	if (!buf)
-		return 0;
-
-	while (pos < fsize) {
-		loff_t read_pos = pos;
-		ssize_t n = kernel_read(fp, buf, chunk_size + overlap, &read_pos);
-		char *p, *end;
-
-		if (n <= (ssize_t)needle_len)
-			break;
-
-		p = buf;
-		end = buf + n;
-		*end = '\0';
-		while (p + needle_len < end) {
-			char *first = memchr(p, ' ', (end - p) - needle_len);
-			u32 val = 0;
-			char *q;
-
-			if (!first)
-				break;
-
-			if (memcmp(first, needle, needle_len) != 0) {
-				p = first + 1;
-				continue;
-			}
-
-			q = first + needle_len;
-			if (q < end && *q >= '0' && *q <= '9') {
-				while (q < end && *q >= '0' && *q <= '9') {
-					val = val * 10 + (*q - '0');
-					if (val > 1000)
-						break;
-					q++;
-				}
-				if (q < end && *q == ')' && val >= 5 && val <= KERNEL_SU_UAPI_VERSION) {
-					detected = val;
-					goto out;
-				}
-			}
-			p = first + 1;
-		}
-
-		if (n < (ssize_t)(chunk_size + overlap))
-			break;
-		pos += chunk_size;
-	}
-
-out:
-	kvfree(buf);
-	return detected;
-}
-
-static void update_manager_uapi_from_apk(const char *apk_path)
-{
-	static const char *const lib_rel_paths[] = {
-#if defined(__aarch64__)
-		"lib/arm64/libksud.so",
-		"lib/arm64-v8a/libksud.so",
-#elif defined(__x86_64__)
-		"lib/x86_64/libksud.so",
-#elif defined(__riscv)
-		"lib/riscv64/libksud.so",
-#endif
-	};
-	char dir_path[DATA_PATH_LEN];
-	char lib_path[DATA_PATH_LEN];
-	char *last_slash;
-	u32 uapi = 0;
-	size_t i;
-
-	strscpy(dir_path, apk_path, sizeof(dir_path));
-	last_slash = strrchr(dir_path, '/');
-	if (!last_slash)
-		return;
-	*last_slash = '\0';
-
-	for (i = 0; i < ARRAY_SIZE(lib_rel_paths); i++) {
-		struct file *fp;
-
-		if (snprintf(lib_path, sizeof(lib_path), "%s/%s", dir_path, lib_rel_paths[i]) >= sizeof(lib_path))
-			continue;
-
-		fp = ksu_filp_open_nonotify(lib_path, O_RDONLY | O_NOATIME);
-		if (IS_ERR(fp))
-			continue;
-
-		uapi = ksu_detect_uapi_from_file(fp);
-		filp_close(fp, NULL);
-		if (uapi)
-			break;
-	}
-
-	if (uapi) {
-		WRITE_ONCE(cached_manager_uapi_version, uapi);
-		pr_info("Detected manager UAPI version: %u (from %s)\n", uapi, lib_path);
-	} else {
-		WRITE_ONCE(cached_manager_uapi_version, KERNEL_SU_UAPI_VERSION);
-		pr_info("Defaulting manager UAPI version to %u\n", KERNEL_SU_UAPI_VERSION);
-	}
-}
 
 #define SYSTEM_PACKAGES_LIST_PATH "/data/system/packages.list"
 
@@ -199,7 +87,6 @@ static void crown_manager(const char *apk, struct list_head *uid_data)
 	list_for_each_entry (np, list, list) {
 		if (strncmp(np->package, target_pkg, KSU_MAX_PACKAGE_NAME) == 0) {
 			pr_info("Crowning manager: %s(uid=%d)\n", target_pkg, np->uid);
-			update_manager_uapi_from_apk(apk);
 			ksu_set_manager_appid(np->uid);
 			break;
 		}
@@ -292,6 +179,7 @@ static FILLDIR_RETURN_TYPE my_actor(struct dir_context *ctx, const char *name, i
 	if (d_type == DT_REG && namelen == 8 && !memcmp(name, "base.apk", 8)) {
 		if (maybe_manager_apk_dir(my_ctx->parent_dir)) {
 			snprintf(candidate_path, DATA_PATH_LEN, "%s/%.*s", my_ctx->parent_dir, namelen, name);
+			strcpy(cached_manager_apk_path, candidate_path);
 		}
 		// As soon as we met the base.apk, we can stop
 		return FILLDIR_ACTOR_STOP;
@@ -368,7 +256,6 @@ static void search_manager(const char *path, int depth, struct list_head *uid_da
 
 			// Verified manager found, halt outer loop
 			stop = 1;
-			strscpy(cached_manager_apk_path, candidate_path, DATA_PATH_LEN);
 			crown_manager(candidate_path, uid_data);
 
 		skip_iterate:

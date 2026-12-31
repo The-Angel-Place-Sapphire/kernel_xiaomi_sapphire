@@ -1,10 +1,7 @@
 #include <linux/capability.h>
 #include <linux/cred.h>
-#include <linux/file.h>
-#include <linux/fs.h>
 #include <linux/kallsyms.h>
 #include <linux/mm.h>
-#include <linux/mutex.h>
 #include <linux/ratelimit.h>
 #include <linux/string.h>
 #include <linux/slab.h>
@@ -28,11 +25,11 @@ extern struct work_struct susfs_extra_works;
 #include "runtime/ksud_boot.h"
 #include "feature/kernel_umount.h"
 #include "manager/manager_identity.h"
-#include "manager/throne_tracker.h"
 #include "selinux/selinux.h"
 #include "infra/file_wrapper.h"
 #include "hook/tp_marker.h"
 #include "policy/app_profile.h"
+#include "policy/uid_policy.h"
 #include "sulog/event.h"
 #include "sulog/fd.h"
 #include "supercall/supercall.h"
@@ -53,63 +50,6 @@ static int do_grant_root(void __user *arg)
     ksu_compat_sulog('i');
 
     return ret;
-}
-
-static __u32 ksu_resolve_caller_uapi_version(void)
-{
-    static DEFINE_MUTEX(exe_uapi_lock);
-    static bool cache_valid;
-    static unsigned long cached_ino;
-    static dev_t cached_dev;
-    static struct timespec64 cached_mtime;
-    static loff_t cached_size;
-    static __u32 cached_exe_uapi;
-    struct file *exe;
-    struct inode *inode;
-    __u32 uapi = 0;
-
-    if (is_manager()) {
-        uapi = ksu_get_manager_uapi_version();
-        if (uapi)
-            return uapi;
-    }
-
-    exe = get_task_exe_file(current);
-    if (exe) {
-        const char *name = exe->f_path.dentry ? exe->f_path.dentry->d_name.name : NULL;
-        // Only inspect standalone ksud/libksud binaries to avoid scanning arbitrary root tools
-        if (name && (!strcmp(name, "ksud") || !strncmp(name, "libksud", 7))) {
-            inode = file_inode(exe);
-            mutex_lock(&exe_uapi_lock);
-            if (cache_valid &&
-                inode->i_ino == cached_ino &&
-                inode->i_sb->s_dev == cached_dev &&
-                i_size_read(inode) == cached_size &&
-                timespec64_equal(&inode->i_mtime, &cached_mtime)) {
-                uapi = cached_exe_uapi;
-            } else {
-                const struct cred *old_cred = ksu_cred ? override_creds(ksu_cred) : NULL;
-                uapi = ksu_detect_uapi_from_file(exe);
-                if (old_cred)
-                    revert_creds(old_cred);
-                cached_ino = inode->i_ino;
-                cached_dev = inode->i_sb->s_dev;
-                cached_size = i_size_read(inode);
-                cached_mtime = inode->i_mtime;
-                cached_exe_uapi = uapi;
-                cache_valid = true;
-                if (uapi)
-                    pr_info("Detected caller (%s) UAPI version: %u\n", name, uapi);
-            }
-            mutex_unlock(&exe_uapi_lock);
-        }
-        fput(exe);
-        if (uapi)
-            return uapi;
-    }
-
-    uapi = ksu_get_manager_uapi_version();
-    return uapi ? uapi : KERNEL_SU_UAPI_VERSION;
 }
 
 static int do_get_info(void __user *arg)
@@ -137,7 +77,7 @@ static int do_get_info(void __user *arg)
         cmd.flags |= KSU_GET_INFO_FLAG_PREINIT;
     }
     cmd.features = KSU_FEATURE_MAX;
-    cmd.uapi_version = ksu_resolve_caller_uapi_version();
+    cmd.uapi_version = KERNEL_SU_UAPI_VERSION;
 
     if (copy_to_user(arg, &cmd, sizeof(cmd))) {
         pr_err("get_version: copy_to_user failed\n");
@@ -270,6 +210,24 @@ static int do_check_safemode(void __user *arg)
 
     if (copy_to_user(arg, &cmd, sizeof(cmd))) {
         pr_err("check_safemode: copy_to_user failed\n");
+        return -EFAULT;
+    }
+
+    return 0;
+}
+
+static int do_check_fastbootd(void __user *arg)
+{
+    struct ksu_check_fastbootd_cmd cmd;
+
+    cmd.requested = ksu_is_fastbootd_requested();
+
+    if (cmd.requested) {
+        pr_warn("fastbootd rescue requested!\n");
+    }
+
+    if (copy_to_user(arg, &cmd, sizeof(cmd))) {
+        pr_err("check_fastbootd: copy_to_user failed\n");
         return -EFAULT;
     }
 
@@ -1025,13 +983,19 @@ static const struct ksu_ioctl_cmd_map ksu_ioctl_handlers[] = {
         .cmd = KSU_IOCTL_SET_SEPOLICY,
         .name = "SET_SEPOLICY",
         .handler = do_set_sepolicy,
-        .perm_check = only_root
+        .perm_check = require_load_policy_perm
     },
     {
         .cmd = KSU_IOCTL_CHECK_SAFEMODE,
         .name = "CHECK_SAFEMODE",
         .handler = do_check_safemode,
         .perm_check = always_allow
+    },
+    {
+        .cmd = KSU_IOCTL_CHECK_FASTBOOTD,
+        .name = "CHECK_FASTBOOTD",
+        .handler = do_check_fastbootd,
+        .perm_check = only_root
     },
     {
         .cmd = KSU_IOCTL_GET_ALLOW_LIST,
@@ -1148,6 +1112,18 @@ static const struct ksu_ioctl_cmd_map ksu_ioctl_handlers[] = {
         .name = "LOOKUP_SYMBOLS",
         .handler = do_lookup_symbols,
         .perm_check = only_root
+    },
+    {
+        .cmd = KSU_IOCTL_GET_UID_POLICY_SNAPSHOT,
+        .name = "GET_UID_POLICY_SNAPSHOT",
+        .handler = ksu_uid_policy_get_snapshot,
+        .perm_check = manager_or_root
+    },
+    {
+        .cmd = KSU_IOCTL_GET_UID_POLICY_EVENT_FD,
+        .name = "GET_UID_POLICY_EVENT_FD",
+        .handler = ksu_uid_policy_get_event_fd,
+        .perm_check = manager_or_root
     },
     {
         .cmd = KSU_IOCTL_GET_HOOK_MODE,

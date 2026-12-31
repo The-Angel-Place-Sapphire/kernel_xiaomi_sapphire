@@ -550,24 +550,37 @@ void ksu_handle_sys_read(unsigned int fd, char __user **buf_ptr, size_t *count_p
 #ifdef CONFIG_KSU_SUSFS
 void ksu_handle_vfs_fstat(int fd, loff_t *kstat_size_ptr)
 {
-    loff_t new_size = *kstat_size_ptr + ksu_rc_len;
+    loff_t orig_size = *kstat_size_ptr;
+    size_t extra = 0;
+    bool is_rc = false;
     struct file *file = fget(fd);
 
-    if (!file)
-        return;
-
-    if (is_init_rc(file)) {
-        pr_info("stat init.rc");
-        pr_info("adding ksu_rc_len: %lld -> %lld", *kstat_size_ptr, new_size);
-        *kstat_size_ptr = new_size;
+    if (file) {
+        if (is_init_rc(file)) {
+            pr_info("stat init.rc");
+            is_rc = true;
+            load_module_rc_once();
+        }
+        fput(file);
     }
-    fput(file);
+
+    if (is_rc) {
+        extra = ksu_rc_len + module_rc_len;
+        *kstat_size_ptr = orig_size + extra;
+        pr_info("adding rc len: %lld -> %lld (static=%zu module=%zu)", orig_size, *kstat_size_ptr, ksu_rc_len, module_rc_len);
+    }
 }
 #endif
 
 static unsigned int volumedown_pressed_count = 0;
+static unsigned int volumeup_pressed_count = 0;
 
 static bool is_volumedown_enough(unsigned int count)
+{
+    return count >= 3;
+}
+
+static bool is_volumeup_enough(unsigned int count)
 {
     return count >= 3;
 }
@@ -599,7 +612,32 @@ int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *v
         }
     }
 
+    if (*type == EV_KEY && *code == KEY_VOLUMEUP) {
+        int val = *value;
+        if (val) {
+#ifdef CONFIG_KSU_SUSFS
+            // - We cannot call static_branch_disable() here as we are within the
+            //   spinlock section, which is not sleepable.
+            // - So if volumeup is enough, just do nothing until it gets disabled by on_post_fs_data().
+            if (is_volumeup_enough(volumeup_pressed_count))
+                return 0;
+#endif
+            // key pressed, count it
+            volumeup_pressed_count += 1;
+#ifndef CONFIG_KSU_SUSFS
+            if (is_volumeup_enough(volumeup_pressed_count)) {
+                ksu_stop_input_hook_runtime();
+            }
+#endif
+        }
+    }
+
     return 0;
+}
+
+bool ksu_is_fastbootd_requested(void)
+{
+    return !ksu_boot_completed && is_volumeup_enough(volumeup_pressed_count);
 }
 
 bool ksu_is_safe_mode()

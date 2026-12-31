@@ -2,7 +2,6 @@
 #define __KSU_H_UID_OBSERVER
 
 #include <linux/types.h>
-#include <linux/fs.h>
 #include <linux/namei.h>
 #include <linux/spinlock.h>
 #ifdef CONFIG_KSU_SUSFS
@@ -10,12 +9,6 @@
 #endif
 
 #ifdef CONFIG_KSU_DISABLE_MANAGER
-static inline u32 ksu_detect_uapi_from_file(struct file *fp)
-{
-    (void)fp;
-    return 0;
-}
-
 static inline void ksu_throne_tracker_init(void)
 {
 }
@@ -29,8 +22,6 @@ static inline void track_throne(bool prune_only)
     (void)prune_only;
 }
 #else
-u32 ksu_detect_uapi_from_file(struct file *fp);
-
 void ksu_throne_tracker_init(void);
 
 void ksu_throne_tracker_exit(void);
