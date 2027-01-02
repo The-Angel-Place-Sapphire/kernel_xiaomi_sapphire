@@ -1806,7 +1806,67 @@ static struct usb_function *ncm_alloc(struct usb_function_instance *fi)
 	return &ncm->port.func;
 }
 
-DECLARE_USB_FUNCTION_INIT(ncm, ncm_alloc_inst, ncm_alloc);
+/*
+ * Qualcomm vendor init scripts (init.qcom.usb.rc) do USB tethering with the
+ * downstream "gsi" function (usb_f_gsi): they create gsi.rndis and link it
+ * when vendor.usb.rndis.func.name is "gsi". That driver is not part of this
+ * kernel, so register "gsi" as an alias of NCM, which every current host
+ * supports without extra drivers.
+ *
+ * Name the interface rndis%d: the tethering service matches rndis\d, while
+ * the Ethernet service claims (usb|eth)\d+ and would run a DHCP client on
+ * usb0, dropping the tethering address.
+ */
+static struct usb_function_instance *gsi_alloc_inst(void)
+{
+	struct usb_function_instance *fi;
+	struct f_ncm_opts *opts;
+	int ret;
+
+	fi = ncm_alloc_inst();
+	if (IS_ERR(fi))
+		return fi;
+
+	opts = container_of(fi, struct f_ncm_opts, func_inst);
+	ret = gether_set_ifname(opts->net, "rndis%d", strlen("rndis%d"));
+	if (ret) {
+		ncm_free_inst(fi);
+		return ERR_PTR(ret);
+	}
+
+	return fi;
+}
+
+DECLARE_USB_FUNCTION(ncm, ncm_alloc_inst, ncm_alloc);
+DECLARE_USB_FUNCTION(gsi, gsi_alloc_inst, ncm_alloc);
+
+static bool gsi_alias;
+
+static int __init ncm_mod_init(void)
+{
+	int ret;
+
+	ret = usb_function_register(&ncmusb_func);
+	if (ret)
+		return ret;
+
+	/* A real usb_f_gsi driver takes precedence; NCM keeps working. */
+	if (usb_function_register(&gsiusb_func))
+		pr_warn("f_ncm: gsi function already registered, no alias\n");
+	else
+		gsi_alias = true;
+
+	return 0;
+}
+module_init(ncm_mod_init);
+
+static void __exit ncm_mod_exit(void)
+{
+	if (gsi_alias)
+		usb_function_unregister(&gsiusb_func);
+	usb_function_unregister(&ncmusb_func);
+}
+module_exit(ncm_mod_exit);
 MODULE_DESCRIPTION("USB CDC Network (NCM) link function driver");
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Yauheni Kaliuta");
